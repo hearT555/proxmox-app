@@ -1,0 +1,232 @@
+pipeline {
+  agent any
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    timeout(time: 60, unit: 'MINUTES')
+    skipDefaultCheckout(true)
+  }
+
+  parameters {
+    string(name: 'REQUEST_ID', description: 'Portal request UUID')
+    string(name: 'VM_NAME', description: 'Requested VM name')
+    string(name: 'OWNER', description: 'Requester email')
+    text(name: 'PURPOSE', description: 'VM business purpose')
+    choice(name: 'PROXMOX_NODE', choices: ['pve12', 'pveCPE13', 'pveCPE14'], description: 'Approved Proxmox node')
+    choice(name: 'VCPUS', choices: ['2', '4'], description: 'vCPU count')
+    choice(name: 'MEMORY_MIB', choices: ['2048', '4096', '8192'], description: 'Memory in MiB')
+    choice(name: 'DISK_GIB', choices: ['20', '40', '60', '80'], description: 'Disk size in GiB')
+  }
+
+  environment {
+    TF_IN_AUTOMATION = 'true'
+    TF_INPUT = 'false'
+    PORTAL_PROJECT_DIR = 'fdt-cpe-portal'
+    TF_STATE_ROOT = '/var/lib/jenkins/fdt-cpe-self-service-state'
+    TF_STATE_KEY_PREFIX = 'requests'
+  }
+
+  stages {
+    stage('Validate request and environment') {
+      steps {
+        script {
+          if (!(params.REQUEST_ID ==~ /^[0-9a-fA-F-]{36}$/)) {
+            error('REQUEST_ID must be a UUID')
+          }
+          if (!(params.VM_NAME ==~ /^[a-z][a-z0-9-]{2,47}$/)) {
+            error('VM_NAME does not match the portal naming policy')
+          }
+          if (!(params.OWNER ==~ /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/)) {
+            error('OWNER must be a valid email address')
+          }
+          if (!['pve12', 'pveCPE13', 'pveCPE14'].contains(params.PROXMOX_NODE)) {
+            error('PROXMOX_NODE is not approved')
+          }
+          if (!['2', '4'].contains(params.VCPUS) ||
+              !['2048', '4096', '8192'].contains(params.MEMORY_MIB) ||
+              !['20', '40', '60', '80'].contains(params.DISK_GIB)) {
+            error('Requested VM size is not approved')
+          }
+          [
+            'PORTAL_API_URL',
+            'PROXMOX_API_URL',
+            'NETBOX_URL',
+            'NETBOX_PREFIX_ID',
+            'NETBOX_CLUSTER_ID',
+            'PROXMOX_STORAGE_POOL',
+            'PROXMOX_NETWORK_BRIDGE',
+            'PROXMOX_GATEWAY',
+            'VM_USER'
+          ].each { key ->
+            if (!env[key]?.trim()) error(key + ' must be configured by an administrator')
+          }
+          if (!(env.TF_STATE_ROOT == '/var/lib/jenkins/fdt-cpe-self-service-state')) {
+            error('The dedicated portal state directory must be used')
+          }
+        }
+      }
+    }
+
+    stage('Load canonical portal request') {
+      steps {
+        withCredentials([
+          string(credentialsId: 'portal-callback-token', variable: 'CALLBACK_TOKEN')
+        ]) {
+          script {
+            def body = sh(
+              returnStdout: true,
+              script: 'curl --fail --silent --show-error --header "X-Provision-Token: $CALLBACK_TOKEN" "$PORTAL_API_URL/api/internal/requests/$REQUEST_ID"'
+            ).trim()
+            def requestData = readJSON text: body
+            if (requestData.status != 'queued' ||
+                requestData.name != params.VM_NAME ||
+                requestData.owner != params.OWNER ||
+                requestData.proxmox_node != params.PROXMOX_NODE ||
+                requestData.vcpus.toString() != params.VCPUS ||
+                requestData.memory_mib.toString() != params.MEMORY_MIB ||
+                requestData.disk_gib.toString() != params.DISK_GIB) {
+              error('Portal request is not queued or job parameters do not match it')
+            }
+            env.CANONICAL_PURPOSE = requestData.purpose
+          }
+        }
+      }
+    }
+
+    stage('Approval') {
+      steps {
+        input message: 'Approve ' + params.VM_NAME + ' on ' + params.PROXMOX_NODE +
+          ' (' + params.VCPUS + ' vCPU, ' + params.MEMORY_MIB + ' MiB RAM, ' +
+          params.DISK_GIB + ' GiB disk)?',
+          ok: 'Approve provisioning'
+      }
+    }
+
+    stage('Mark request as provisioning') {
+      steps {
+        withCredentials([
+          string(credentialsId: 'portal-callback-token', variable: 'CALLBACK_TOKEN')
+        ]) {
+          script {
+            writeJSON file: 'provisioning.json', json: [
+              status: 'provisioning',
+              message: 'Approved; Terraform is preparing the VM.'
+            ]
+            sh '''
+              set -eu
+              curl --fail --silent --show-error -X PATCH \
+                --header "X-Provision-Token: $CALLBACK_TOKEN" \
+                --header "Content-Type: application/json" \
+                --data-binary @provisioning.json \
+                "$PORTAL_API_URL/api/internal/requests/$REQUEST_ID/status"
+            '''
+          }
+        }
+      }
+    }
+
+    stage('Provision new VM') {
+      steps {
+        script {
+          deleteDir()
+          checkout scm
+          dir("${env.PORTAL_PROJECT_DIR}/infrastructure/terraform/vm") {
+            writeJSON file: 'request.auto.tfvars.json', json: [
+              proxmox_api_url      : env.PROXMOX_API_URL,
+              proxmox_tls_insecure : env.PROXMOX_TLS_INSECURE == 'true',
+              netbox_url           : env.NETBOX_URL,
+              netbox_prefix_id     : env.NETBOX_PREFIX_ID.toInteger(),
+              netbox_cluster_id    : env.NETBOX_CLUSTER_ID.toInteger(),
+              proxmox_node_name    : params.PROXMOX_NODE,
+              vm_name              : params.VM_NAME,
+              owner                : params.OWNER,
+              purpose              : env.CANONICAL_PURPOSE,
+              vcpus                : params.VCPUS.toInteger(),
+              memory_mib           : params.MEMORY_MIB.toInteger(),
+              disk_gib             : params.DISK_GIB.toInteger(),
+              storage_pool         : env.PROXMOX_STORAGE_POOL,
+              network_bridge       : env.PROXMOX_NETWORK_BRIDGE,
+              gateway              : env.PROXMOX_GATEWAY,
+              vm_user              : env.VM_USER
+            ]
+
+            withCredentials([
+              string(credentialsId: 'proxmox-api-token', variable: 'PROXMOX_VE_API_TOKEN'),
+              string(credentialsId: 'netbox-api-token', variable: 'NETBOX_API_TOKEN'),
+              string(credentialsId: 'vm-ssh-public-key', variable: 'TF_VAR_ssh_public_key')
+            ]) {
+              sh '''
+                set -eu
+                STATE_REQUEST_DIR="$TF_STATE_ROOT/$TF_STATE_KEY_PREFIX/$REQUEST_ID"
+                mkdir -p "$STATE_REQUEST_DIR"
+                chmod 700 "$TF_STATE_ROOT" "$TF_STATE_ROOT/$TF_STATE_KEY_PREFIX" "$STATE_REQUEST_DIR"
+                terraform init -reconfigure \
+                  -backend-config="path=$STATE_REQUEST_DIR/terraform.tfstate"
+                terraform validate
+                terraform plan -out=approved.tfplan
+                terraform apply -auto-approve approved.tfplan
+              '''
+            }
+          }
+        }
+      }
+    }
+
+    stage('Report result to portal') {
+      steps {
+        script {
+          dir("${env.PORTAL_PROJECT_DIR}/infrastructure/terraform/vm") {
+            env.CREATED_VM_ID = sh(returnStdout: true, script: 'terraform output -raw vm_id').trim()
+            env.CREATED_IP_ADDRESS = sh(returnStdout: true, script: 'terraform output -raw ip_address').trim()
+          }
+        }
+        withCredentials([
+          string(credentialsId: 'portal-callback-token', variable: 'CALLBACK_TOKEN')
+        ]) {
+          script {
+            writeJSON file: 'callback.json', json: [
+              status: 'ready',
+              instance_id: env.CREATED_VM_ID,
+              private_ip: env.CREATED_IP_ADDRESS,
+              message: 'Provisioning completed successfully.'
+            ]
+            sh '''
+              set -eu
+              curl --fail --silent --show-error -X PATCH \
+                --header "X-Provision-Token: $CALLBACK_TOKEN" \
+                --header "Content-Type: application/json" \
+                --data-binary @callback.json \
+                "$PORTAL_API_URL/api/internal/requests/$REQUEST_ID/status"
+            '''
+          }
+        }
+      }
+    }
+  }
+
+  post {
+    unsuccessful {
+      withCredentials([
+        string(credentialsId: 'portal-callback-token', variable: 'CALLBACK_TOKEN')
+      ]) {
+        script {
+          writeJSON file: 'failure.json', json: [
+            status: 'failed',
+            message: 'Jenkins run did not complete; see the Jenkins console log or ask an administrator to review it.'
+          ]
+          sh '''
+            curl --silent --show-error -X PATCH \
+              --header "X-Provision-Token: $CALLBACK_TOKEN" \
+              --header "Content-Type: application/json" \
+              --data-binary @failure.json \
+              "$PORTAL_API_URL/api/internal/requests/$REQUEST_ID/status" || true
+          '''
+        }
+      }
+    }
+    cleanup {
+      deleteDir()
+    }
+  }
+}
