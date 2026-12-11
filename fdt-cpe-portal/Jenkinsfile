@@ -23,6 +23,7 @@ pipeline {
     TF_IN_AUTOMATION = 'true'
     TF_INPUT = 'false'
     PORTAL_PROJECT_DIR = 'fdt-cpe-portal'
+    PORTAL_API_URL = 'http://172.16.46.170:8100'
     TF_STATE_ROOT = '/var/lib/jenkins/fdt-cpe-self-service-state'
     TF_STATE_KEY_PREFIX = 'requests'
   }
