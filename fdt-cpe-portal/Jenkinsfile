@@ -49,19 +49,35 @@ pipeline {
               !['20', '40', '60', '80'].contains(params.DISK_GIB)) {
             error('Requested VM size is not approved')
           }
-          [
-            'PORTAL_API_URL',
-            'PROXMOX_API_URL',
-            'NETBOX_URL',
-            'NETBOX_PREFIX_ID',
-            'NETBOX_CLUSTER_ID',
-            'PROXMOX_STORAGE_POOL',
-            'PROXMOX_NETWORK_BRIDGE',
-            'PROXMOX_GATEWAY',
-            'VM_USER'
-          ].each { key ->
-            if (!env[key]?.trim()) error(key + ' must be configured by an administrator')
+
+          if (!env.PORTAL_API_URL?.trim()) {
+            error('PORTAL_API_URL must be configured by an administrator')
           }
+          if (!env.PROXMOX_API_URL?.trim()) {
+            error('PROXMOX_API_URL must be configured by an administrator')
+          }
+          if (!env.NETBOX_URL?.trim()) {
+            error('NETBOX_URL must be configured by an administrator')
+          }
+          if (!env.NETBOX_PREFIX_ID?.trim()) {
+            error('NETBOX_PREFIX_ID must be configured by an administrator')
+          }
+          if (!env.NETBOX_CLUSTER_ID?.trim()) {
+            error('NETBOX_CLUSTER_ID must be configured by an administrator')
+          }
+          if (!env.PROXMOX_STORAGE_POOL?.trim()) {
+            error('PROXMOX_STORAGE_POOL must be configured by an administrator')
+          }
+          if (!env.PROXMOX_NETWORK_BRIDGE?.trim()) {
+            error('PROXMOX_NETWORK_BRIDGE must be configured by an administrator')
+          }
+          if (!env.PROXMOX_GATEWAY?.trim()) {
+            error('PROXMOX_GATEWAY must be configured by an administrator')
+          }
+          if (!env.VM_USER?.trim()) {
+            error('VM_USER must be configured by an administrator')
+          }
+
           if (!(env.TF_STATE_ROOT == '/var/lib/jenkins/fdt-cpe-self-service-state')) {
             error('The dedicated portal state directory must be used')
           }
