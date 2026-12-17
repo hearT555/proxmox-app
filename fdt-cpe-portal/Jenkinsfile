@@ -49,35 +49,14 @@ pipeline {
               !['20', '40', '60', '80'].contains(params.DISK_GIB)) {
             error('Requested VM size is not approved')
           }
-
-          if (!env.PORTAL_API_URL?.trim()) {
-            error('PORTAL_API_URL must be configured by an administrator')
-          }
-          if (!env.PROXMOX_API_URL?.trim()) {
-            error('PROXMOX_API_URL must be configured by an administrator')
-          }
-          if (!env.NETBOX_URL?.trim()) {
-            error('NETBOX_URL must be configured by an administrator')
-          }
-          if (!env.NETBOX_PREFIX_ID?.trim()) {
-            error('NETBOX_PREFIX_ID must be configured by an administrator')
-          }
-          if (!env.NETBOX_CLUSTER_ID?.trim()) {
-            error('NETBOX_CLUSTER_ID must be configured by an administrator')
-          }
-          if (!env.PROXMOX_STORAGE_POOL?.trim()) {
-            error('PROXMOX_STORAGE_POOL must be configured by an administrator')
-          }
-          if (!env.PROXMOX_NETWORK_BRIDGE?.trim()) {
-            error('PROXMOX_NETWORK_BRIDGE must be configured by an administrator')
-          }
-          if (!env.PROXMOX_GATEWAY?.trim()) {
-            error('PROXMOX_GATEWAY must be configured by an administrator')
-          }
-          if (!env.VM_USER?.trim()) {
-            error('VM_USER must be configured by an administrator')
-          }
-
+          if (!env.PORTAL_API_URL?.trim()) error('PORTAL_API_URL must be configured by an administrator')
+          if (!env.PROXMOX_API_URL?.trim()) error('PROXMOX_API_URL must be configured by an administrator')
+          if (!env.NETBOX_URL?.trim()) error('NETBOX_URL must be configured by an administrator')
+          if (!env.NETBOX_PREFIX_ID?.trim()) error('NETBOX_PREFIX_ID must be configured by an administrator')
+          if (!env.NETBOX_CLUSTER_ID?.trim()) error('NETBOX_CLUSTER_ID must be configured by an administrator')
+          if (!env.PROXMOX_STORAGE_POOL?.trim()) error('PROXMOX_STORAGE_POOL must be configured by an administrator')
+          if (!env.PROXMOX_NETWORK_BRIDGE?.trim()) error('PROXMOX_NETWORK_BRIDGE must be configured by an administrator')
+          if (!env.PROXMOX_GATEWAY?.trim()) error('PROXMOX_GATEWAY must be configured by an administrator')
           if (!(env.TF_STATE_ROOT == '/var/lib/jenkins/fdt-cpe-self-service-state')) {
             error('The dedicated portal state directory must be used')
           }
@@ -105,7 +84,13 @@ pipeline {
                 requestData.disk_gib.toString() != params.DISK_GIB) {
               error('Portal request is not queued or job parameters do not match it')
             }
+            if (!requestData.vm_user ||
+                !(requestData.vm_user.toString() ==~ /^[a-z][a-z0-9_-]{0,31}$/) ||
+                requestData.vm_user == 'root') {
+              error('Portal request contains an invalid Linux account name')
+            }
             env.CANONICAL_PURPOSE = requestData.purpose
+            env.CANONICAL_VM_USER = requestData.vm_user.toString()
           }
         }
       }
@@ -114,7 +99,7 @@ pipeline {
     stage('Approval') {
       steps {
         input message: 'Approve ' + params.VM_NAME + ' on ' + params.PROXMOX_NODE +
-          ' (' + params.VCPUS + ' vCPU, ' + params.MEMORY_MIB + ' MiB RAM, ' +
+          ' with Linux account ' + env.CANONICAL_VM_USER + ' (' + params.VCPUS + ' vCPU, ' + params.MEMORY_MIB + ' MiB RAM, ' +
           params.DISK_GIB + ' GiB disk)?',
           ok: 'Approve provisioning'
       }
@@ -165,7 +150,7 @@ pipeline {
               storage_pool         : env.PROXMOX_STORAGE_POOL,
               network_bridge       : env.PROXMOX_NETWORK_BRIDGE,
               gateway              : env.PROXMOX_GATEWAY,
-              vm_user              : env.VM_USER
+              vm_user              : env.CANONICAL_VM_USER
             ]
 
             withCredentials([

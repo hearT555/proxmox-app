@@ -11,7 +11,7 @@ import requests
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import DateTime, Integer, String, Text, create_engine, select
+from sqlalchemy import DateTime, Integer, String, Text, create_engine, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -34,6 +34,7 @@ class VMRequest(Base):
     name: Mapped[str] = mapped_column(String(48), nullable=False, unique=True)
     owner: Mapped[str] = mapped_column(String(254), nullable=False)
     purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    vm_user: Mapped[str] = mapped_column(String(32), nullable=False, default="ubuntu", server_default="ubuntu")
     proxmox_node: Mapped[str] = mapped_column(String(32), nullable=False)
     vcpus: Mapped[int] = mapped_column(Integer, nullable=False)
     memory_mib: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -64,6 +65,13 @@ def get_db():
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE vm_requests "
+                "ADD COLUMN IF NOT EXISTS vm_user VARCHAR(32) NOT NULL DEFAULT 'ubuntu'"
+            )
+        )
     yield
 
 
@@ -82,6 +90,7 @@ class RequestCreate(BaseModel):
     name: str = Field(min_length=3, max_length=48, pattern=r"^[a-z][a-z0-9-]*$")
     owner: str = Field(min_length=3, max_length=254)
     purpose: str = Field(min_length=3, max_length=200)
+    vm_user: str = Field(default="ubuntu", min_length=1, max_length=32)
     proxmox_node: Literal["pve12", "pveCPE13", "pveCPE14"]
     vcpus: Literal[2, 4]
     memory_mib: Literal[2048, 4096, 8192]
@@ -103,6 +112,14 @@ class RequestCreate(BaseModel):
             raise ValueError("purpose must contain at least 3 characters")
         return normalized
 
+    @field_validator("vm_user")
+    @classmethod
+    def validate_vm_user(cls, value: str) -> str:
+        normalized = value.strip()
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", normalized) or normalized == "root":
+            raise ValueError("vm_user must be 1-32 lowercase letters, digits, '_' or '-', and cannot be root")
+        return normalized
+
 
 class RequestOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -111,6 +128,7 @@ class RequestOut(BaseModel):
     name: str
     owner: str
     purpose: str
+    vm_user: str
     disk_gib: int
     status: str
     instance_id: str | None

@@ -26,7 +26,10 @@ Commit โฟลเดอร์ `fdt-cpe-portal/` เข้า Git repository �
 3. เรียก `docker compose up -d --build`
 4. เปิดพอร์ทัลจากเครื่องหรือเครือข่าย VPN ที่เข้าถึง host port 3000 ได้
 
-API เปิดที่ localhost:8100 เพื่อให้ Jenkins ที่รันบนเครื่องเดียวกันเรียก callback ได้ โดยไม่ชนกับ NetBox port 8000 หรือ Jenkins port 8080
+API เปิดที่ `172.16.46.170:8100` ให้ Jenkins host (`172.16.46.177`) เรียก callback ได้ โดยไม่ชนกับ NetBox port 8000 หรือ Jenkins port 8080; จำกัด firewall ให้เข้าจากเครือข่าย/เครื่องที่จำเป็น
+
+ผู้ขอเลือกชื่อบัญชี Linux ภายใน VM ได้ในฟอร์ม ค่าเริ่มต้นคือ `ubuntu`; อนุญาตตัวพิมพ์เล็ก ตัวเลข `_` และ `-` สูงสุด 32 ตัว โดยต้องขึ้นต้นด้วยตัวอักษรและห้ามใช้ `root` บัญชีจะรับ SSH public key จาก Jenkins Credentials `vm-ssh-public-key` และไม่มีการตั้งรหัสผ่าน
+เมื่อ API เริ่มทำงาน จะเพิ่มคอลัมน์ `vm_user` ให้ตารางเดิมโดยอัตโนมัติ และกำหนดคำขอเก่าที่ไม่มีค่านี้เป็น `ubuntu`
 
 ## ข้อมูลระบบที่นำมาใช้
 
@@ -55,7 +58,7 @@ API เปิดที่ localhost:8100 เพื่อให้ Jenkins ที
 
 ตั้ง Jenkins environment variables:
 
-- PORTAL_API_URL=http://127.0.0.1:8100 ถ้า agent เป็น process บน host; ถ้าเป็น container ให้ตั้ง URL ที่ container เรียก API ได้
+- PORTAL_API_URL ถูกกำหนดใน Jenkinsfile เป็น `http://172.16.46.170:8100` ตามที่ Jenkins host ใช้เรียก API ได้
 - PROXMOX_API_URL=https://172.16.46.151:8006/
 - PROXMOX_TLS_INSECURE=true เฉพาะกรณีใบรับรอง Proxmox ยังไม่ trusted; ให้ตั้ง false เมื่อใช้ certificate ที่เชื่อถือได้
 - NETBOX_URL=http://172.16.46.170:8000
@@ -63,7 +66,6 @@ API เปิดที่ localhost:8100 เพื่อให้ Jenkins ที
 - PROXMOX_STORAGE_POOL=local-zfs
 - PROXMOX_NETWORK_BRIDGE=vmbr0
 - PROXMOX_GATEWAY=172.16.46.254
-- VM_USER=ubuntu
 
 ติดตั้ง Jenkins Pipeline, Git, Workflow Basic Steps, Pipeline Utility Steps และ Credentials Binding plugins รวมถึง Terraform CLI บน agent
 

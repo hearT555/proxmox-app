@@ -11,6 +11,7 @@ const emptyForm = {
   name: "",
   owner: "",
   purpose: "",
+  vm_user: "ubuntu",
   proxmox_node: "pve12",
   vcpus: 2,
   memory_mib: 2048,
@@ -198,6 +199,7 @@ function App() {
           <form onSubmit={submitRequest}>
             <label>ชื่อ VM <span className="required">*</span><input autoFocus required minLength="3" maxLength="48" pattern="[a-z][a-z0-9-]*" placeholder="เช่น dev-api-01" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value.toLowerCase() })} /><small>ตัวพิมพ์เล็ก ตัวเลข และขีดกลาง เริ่มด้วยตัวอักษร</small></label>
             <label>อีเมลผู้ขอ <span className="required">*</span><input type="email" required placeholder="name@company.com" value={form.owner} onChange={(event) => setForm({ ...form, owner: event.target.value })} /></label>
+            <label>ชื่อบัญชี Linux ภายใน VM <span className="required">*</span><input required minLength="1" maxLength="32" pattern="[a-z][a-z0-9_-]{0,31}" placeholder="เช่น ubuntu หรือ student01" value={form.vm_user} onChange={(event) => setForm({ ...form, vm_user: event.target.value.toLowerCase() })} /><small>ตัวพิมพ์เล็ก ตัวเลข _ และ - ได้ สูงสุด 32 ตัว ห้ามใช้ root; ค่าเริ่มต้นคือ ubuntu</small></label>
             <label>วัตถุประสงค์ <span className="required">*</span><textarea required minLength="3" maxLength="200" rows="3" placeholder="อธิบายการใช้งานของ VM นี้" value={form.purpose} onChange={(event) => setForm({ ...form, purpose: event.target.value })} /></label>
             <div className="form-row">
               <label>Proxmox node<select value={form.proxmox_node} onChange={(event) => setForm({ ...form, proxmox_node: event.target.value })}><option value="pve12">pve12 · Template 9001</option><option value="pveCPE13">pveCPE13 · Template 9003</option><option value="pveCPE14">pveCPE14 · Template 9004</option></select></label>
@@ -224,7 +226,7 @@ function RequestRow({ item, onProvision }) {
   const date = new Date(item.created_at);
   const dateText = new Intl.DateTimeFormat("th-TH", { day: "numeric", month: "short", year: "numeric" }).format(date);
   return <tr>
-    <td><div className="vm-cell"><div className="vm-icon"><Server size={16} /></div><div><strong>{item.name}</strong><span>{item.instance_id ? "VM ID " + item.instance_id : item.id.slice(0, 8)}</span></div></div></td>
+    <td><div className="vm-cell"><div className="vm-icon"><Server size={16} /></div><div><strong>{item.name}</strong><span>{item.instance_id ? "VM ID " + item.instance_id : item.id.slice(0, 8)}</span><span>บัญชี Linux: {item.vm_user}</span></div></div></td>
     <td><span className="size-chip">{item.proxmox_node}</span><span className="disk-sub"><Cpu size={12} /> {item.vcpus} vCPU · {item.memory_mib / 1024} GiB RAM · {item.disk_gib} GiB disk</span></td>
     <td><span className="owner-email">{item.owner}</span></td>
     <td><span className="date-text">{dateText}</span></td>

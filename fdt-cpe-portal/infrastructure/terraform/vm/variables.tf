@@ -87,6 +87,10 @@ variable "gateway" {
 variable "vm_user" {
   type    = string
   default = "ubuntu"
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9_-]{0,31}$", var.vm_user)) && var.vm_user != "root"
+    error_message = "vm_user must be 1-32 lowercase letters, digits, '_' or '-', and cannot be root."
+  }
 }
 
 variable "ssh_public_key" {
