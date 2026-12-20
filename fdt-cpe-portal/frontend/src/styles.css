@@ -187,3 +187,44 @@ tbody td { border-top: 1px solid #f0f3f6; padding: 12px 15px; color: #536273; fo
 .status-badge.delete_queued, .status-badge.deleting { color: #7464b3; background: #f3f0ff; }
 .status-badge.deleted { color: #718092; background: #eef1f5; }
 .status-badge.delete_failed { color: #b24f4b; background: #fff0ef; }
+
+/* Readable type sizes for the portal, including Thai text. */
+body { font-size: 15px; line-height: 1.5; }
+.brand strong { font-size: 17px; }
+.brand span, .side-caption, .eyebrow { font-size: 11px; }
+.nav-link { height: 44px; font-size: 15px; }
+.nav-count, .total-pill { font-size: 12px; }
+.security-card strong, .profile-name strong, .info-strip strong { font-size: 14px; }
+.security-card span, .profile-name span, .info-strip span { font-size: 12px; color: #627389; }
+.avatar, .top-avatar { font-size: 13px; }
+.breadcrumb, .environment, .updated { font-size: 13px; color: #627389; }
+h1 { font-size: 30px; line-height: 1.35; }
+.subtitle, .section-heading p, .modal-head p { font-size: 15px; color: #627389; }
+.primary-button, .secondary-button { font-size: 15px; min-height: 42px; }
+.alert, .text-button, .table-title { font-size: 15px; }
+.stat-label, .stat-foot { font-size: 13px; color: #627389; }
+.stat-value { font-size: 30px; }
+.stat-card { min-height: 150px; }
+.section-heading h2, .modal-head h2 { font-size: 21px; }
+.table-toolbar { height: 58px; }
+table { min-width: 960px; }
+thead th { font-size: 13px; color: #536579; }
+tbody td { font-size: 14px; padding: 15px 12px; }
+.vm-cell strong { font-size: 16px; }
+.vm-cell span, .disk-sub, .status-detail { font-size: 12px; color: #627389; }
+.size-chip, .status-badge, .row-action, .ready-detail { font-size: 13px; }
+.row-action { padding: 8px 10px; }
+.status-detail { max-width: 230px; }
+.owner-email, .date-text { color: #536579; }
+.table-footer, .empty-state p, .page-footer, .approval-note, .info-strip a { font-size: 13px; }
+.empty-state strong { font-size: 17px; }
+.modal { width: min(100%, 560px); }
+.modal label, .modal input, .modal textarea, .modal select { font-size: 15px; }
+.modal label small { font-size: 12px; color: #627389; }
+@media (max-width: 700px) {
+  h1 { font-size: 24px; }
+  .nav-link { font-size: 0; }
+  .environment { font-size: 0; }
+  .stat-card { min-height: 140px; }
+  .stat-foot { position: static; display: block; font-size: 12px; }
+}
