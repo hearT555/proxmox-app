@@ -97,3 +97,10 @@ variable "ssh_public_key" {
   type      = string
   sensitive = true
 }
+
+variable "vm_password" {
+  type      = string
+  sensitive = true
+  default   = null
+  nullable  = true
+}

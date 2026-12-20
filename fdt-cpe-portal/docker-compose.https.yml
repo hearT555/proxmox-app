@@ -1,0 +1,10 @@
+services:
+  web:
+    environment:
+      PORTAL_PROXY_TOKEN: ${PORTAL_PROXY_TOKEN:?Set PORTAL_PROXY_TOKEN in .env}
+    ports:
+      - "3443:443"
+    volumes:
+      - ./frontend/nginx.https.conf:/etc/nginx/templates/default.conf.template:ro
+      - ./tls/portal.crt:/etc/nginx/tls/portal.crt:ro
+      - ./tls/portal.key:/etc/nginx/tls/portal.key:ro

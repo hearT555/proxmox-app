@@ -8,9 +8,12 @@ from urllib.parse import urljoin
 from uuid import UUID, uuid4
 
 import requests
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from cryptography.fernet import Fernet
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import Boolean, DateTime, Integer, String, Text, create_engine, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -35,6 +38,7 @@ class VMRequest(Base):
     owner: Mapped[str] = mapped_column(String(254), nullable=False)
     purpose: Mapped[str] = mapped_column(Text, nullable=False)
     vm_user: Mapped[str] = mapped_column(String(32), nullable=False, default="ubuntu", server_default="ubuntu")
+    password_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
     proxmox_node: Mapped[str] = mapped_column(String(32), nullable=False)
     vcpus: Mapped[int] = mapped_column(Integer, nullable=False)
     memory_mib: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -53,6 +57,10 @@ class VMRequest(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+
+    @property
+    def has_password(self) -> bool:
+        return bool(self.password_ciphertext)
 
 
 def get_db():
@@ -76,10 +84,27 @@ async def lifespan(_: FastAPI):
         connection.execute(
             text("ALTER TABLE vm_requests ADD COLUMN IF NOT EXISTS is_recovery BOOLEAN NOT NULL DEFAULT false")
         )
+        connection.execute(text("ALTER TABLE vm_requests ADD COLUMN IF NOT EXISTS password_ciphertext TEXT"))
     yield
 
 
 app = FastAPI(title="FDT CPE Infrastructure Portal API", version="0.1.0", lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    # Validation errors may otherwise echo the submitted password.
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": list(error["loc"]), "msg": error["msg"], "type": error["type"]}
+        for error in exc.errors()
+    ]})
+
+
+def password_cipher() -> Fernet:
+    try:
+        return Fernet(os.environ["PORTAL_PASSWORD_KEY"].encode())
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(status_code=503, detail="VM password encryption is not configured.")
 origins = [value.strip() for value in os.getenv("API_CORS_ORIGINS", "http://localhost:8080").split(",")]
 app.add_middleware(
     CORSMiddleware,
@@ -95,10 +120,20 @@ class RequestCreate(BaseModel):
     owner: str = Field(min_length=3, max_length=254)
     purpose: str = Field(min_length=3, max_length=200)
     vm_user: str = Field(default="ubuntu", min_length=1, max_length=32)
+    vm_password: SecretStr | None = None
     proxmox_node: Literal["pve12", "pveCPE13", "pveCPE14"]
     vcpus: Literal[2, 4]
     memory_mib: Literal[2048, 4096, 8192]
     disk_gib: Literal[20, 40, 60, 80]
+
+    @field_validator("vm_password")
+    @classmethod
+    def validate_password(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and not 12 <= len(value.get_secret_value()) <= 128:
+            raise ValueError("VM password must contain 12 to 128 characters")
+        if value is not None and any(c in value.get_secret_value() for c in "\r\n\x00"):
+            raise ValueError("VM password cannot contain line breaks or null characters")
+        return value
 
     @field_validator("owner")
     @classmethod
@@ -133,6 +168,7 @@ class RequestOut(BaseModel):
     owner: str
     purpose: str
     vm_user: str
+    has_password: bool
     disk_gib: int
     status: str
     is_recovery: bool
@@ -147,7 +183,7 @@ class RequestOut(BaseModel):
 
 
 class InternalStatusUpdate(BaseModel):
-    status: Literal["provisioning", "ready", "failed"]
+    status: Literal["provisioning", "ready", "failed", "deleting", "deleted", "delete_failed"]
     message: str | None = Field(default=None, max_length=1000)
     instance_id: str | None = Field(default=None, max_length=16, pattern=r"^[0-9]+$")
     private_ip: str | None = Field(default=None, max_length=48, pattern=r"^[0-9.]+/[0-9]{1,2}$")
@@ -159,9 +195,9 @@ def require_provision_token(token: str | None = Header(default=None, alias="X-Pr
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid service token")
 
 
-def request_to_jenkins(vm: VMRequest) -> None:
+def request_to_jenkins(vm: VMRequest, deletion: bool = False) -> None:
     base_url = os.getenv("JENKINS_URL", "").strip().rstrip("/") + "/"
-    job_path = os.getenv("JENKINS_JOB", "").strip().strip("/")
+    job_path = os.getenv("JENKINS_DELETE_JOB", "job/vm-deletion").strip().strip("/") if deletion else os.getenv("JENKINS_JOB", "").strip().strip("/")
     username = os.getenv("JENKINS_USER", "")
     api_token = os.getenv("JENKINS_API_TOKEN", "")
     if not base_url.strip("/") or not job_path or not username or not api_token:
@@ -181,6 +217,8 @@ def request_to_jenkins(vm: VMRequest) -> None:
         "MEMORY_MIB": str(vm.memory_mib),
         "DISK_GIB": str(vm.disk_gib),
     }
+    if deletion:
+        params = {"REQUEST_ID": vm.id}
     try:
         crumb_response = requests.get(urljoin(base_url, "crumbIssuer/api/json"), auth=auth, timeout=8)
         headers = {}
@@ -213,14 +251,54 @@ def list_requests(db: Session = Depends(get_db)):
 
 
 @app.post("/api/requests", response_model=RequestOut, status_code=status.HTTP_201_CREATED)
-def create_request(payload: RequestCreate, db: Session = Depends(get_db)):
+def create_request(payload: RequestCreate, request: Request, db: Session = Depends(get_db)):
     duplicate = db.scalar(select(VMRequest).where(VMRequest.name == payload.name))
     if duplicate:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="VM name is already in use")
-    vm = VMRequest(**payload.model_dump())
+    ciphertext = None
+    if payload.vm_password is not None:
+        proxy_token = os.getenv("PORTAL_PROXY_TOKEN", "")
+        supplied_token = request.headers.get("x-portal-proxy-token", "")
+        if (request.headers.get("x-forwarded-proto", "").lower() != "https" or not proxy_token
+                or not hmac.compare_digest(proxy_token, supplied_token)):
+            raise HTTPException(status_code=400, detail="Use the HTTPS portal to submit a VM password.")
+        ciphertext = password_cipher().encrypt(payload.vm_password.get_secret_value().encode()).decode()
+    vm = VMRequest(**payload.model_dump(exclude={"vm_password"}), password_ciphertext=ciphertext)
     db.add(vm)
     db.commit()
     db.refresh(vm)
+    return vm
+
+
+class DeleteRequest(BaseModel):
+    confirmation: str
+
+
+@app.post("/api/requests/{request_id}/delete", response_model=RequestOut)
+def delete_request(request_id: UUID, payload: DeleteRequest, db: Session = Depends(get_db)):
+    vm = db.scalar(select(VMRequest).where(VMRequest.id == str(request_id)).with_for_update())
+    if vm is None:
+        raise HTTPException(status_code=404, detail="Request not found")
+    if vm.status not in {"ready", "delete_failed"} or not vm.instance_id:
+        raise HTTPException(status_code=409, detail="Only a reported Portal VM can be queued for deletion")
+    if payload.confirmation != vm.name:
+        raise HTTPException(status_code=400, detail="Type the exact VM name to confirm")
+    vm.status = "delete_queued"
+    vm.status_message = "Deletion queued; an operator must review the plan and approve."
+    db.commit()
+    db.refresh(vm)
+    try:
+        request_to_jenkins(vm, deletion=True)
+    except HTTPException as exc:
+        db.refresh(vm)
+        if vm.status == "delete_queued":
+            if exc.status_code == 503:
+                vm.status = "delete_failed"
+                vm.status_message = "Deletion job is not configured."
+            else:
+                vm.status_message = "Queue result unknown. Check Jenkins before retrying."
+            db.commit()
+        raise HTTPException(status_code=exc.status_code, detail=vm.status_message) from exc
     return vm
 
 
@@ -287,6 +365,14 @@ def get_request_for_jenkins(request_id: UUID, db: Session = Depends(get_db)):
     return vm
 
 
+@app.get("/api/internal/requests/{request_id}/password", dependencies=[Depends(require_provision_token)])
+def get_encrypted_password(request_id: UUID, db: Session = Depends(get_db)):
+    vm = db.get(VMRequest, str(request_id))
+    if vm is None or vm.status != "provisioning" or not vm.password_ciphertext:
+        raise HTTPException(status_code=404, detail="No password available for this provisioning request")
+    return JSONResponse({"ciphertext": vm.password_ciphertext}, headers={"Cache-Control": "no-store"})
+
+
 @app.patch(
     "/api/internal/requests/{request_id}/status",
     response_model=RequestOut,
@@ -297,16 +383,20 @@ def update_request_status(
     payload: InternalStatusUpdate,
     db: Session = Depends(get_db),
 ):
-    vm = db.get(VMRequest, str(request_id))
+    vm = db.scalar(select(VMRequest).where(VMRequest.id == str(request_id)).with_for_update())
     if vm is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Request not found")
     allowed = {
         "queued": {"provisioning", "failed"},
         "provisioning": {"ready", "failed"},
+        "delete_queued": {"deleting", "delete_failed"},
+        "deleting": {"deleted", "delete_failed"},
     }
     if payload.status not in allowed.get(vm.status, set()):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invalid status transition")
     vm.status = payload.status
+    if payload.status == "ready":
+        vm.password_ciphertext = None
     vm.status_message = payload.message
     if payload.instance_id:
         vm.instance_id = payload.instance_id

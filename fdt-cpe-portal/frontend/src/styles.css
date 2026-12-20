@@ -181,3 +181,9 @@ tbody td { border-top: 1px solid #f0f3f6; padding: 12px 15px; color: #536273; fo
   .info-strip a, .page-footer span:last-child { display: none; }
   .form-row { grid-template-columns: 1fr; }
 }
+.row-actions { display: flex; align-items: flex-end; flex-direction: column; gap: 6px; }
+.row-action.danger-action { color: #b42318; border-color: #f3b8b3; }
+.danger-action:hover { background: #fff1f0; }
+.status-badge.delete_queued, .status-badge.deleting { color: #7464b3; background: #f3f0ff; }
+.status-badge.deleted { color: #718092; background: #eef1f5; }
+.status-badge.delete_failed { color: #b24f4b; background: #fff0ef; }

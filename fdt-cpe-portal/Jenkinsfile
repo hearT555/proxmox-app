@@ -91,6 +91,7 @@ pipeline {
             }
             env.CANONICAL_PURPOSE = requestData.purpose
             env.CANONICAL_VM_USER = requestData.vm_user.toString()
+            env.CANONICAL_HAS_PASSWORD = requestData.has_password == true ? 'true' : 'false'
             env.CANONICAL_RECOVERY = requestData.is_recovery == true ? 'true' : 'false'
           }
         }
@@ -154,14 +155,24 @@ pipeline {
               vm_user              : env.CANONICAL_VM_USER
             ]
 
-            withCredentials([
+            def provisionCredentials = [
               string(credentialsId: 'proxmox-api-token', variable: 'PROXMOX_VE_API_TOKEN'),
               string(credentialsId: 'netbox-api-token', variable: 'NETBOX_API_TOKEN'),
               string(credentialsId: 'vm-ssh-public-key', variable: 'TF_VAR_ssh_public_key')
-            ]) {
+            ]
+            if (env.CANONICAL_HAS_PASSWORD == 'true') {
+              provisionCredentials.add(string(credentialsId: 'portal-callback-token', variable: 'CALLBACK_TOKEN'))
+              provisionCredentials.add(string(credentialsId: 'portal-password-key', variable: 'PORTAL_PASSWORD_KEY'))
+            }
+            withCredentials(provisionCredentials) {
               sh '''
                 set -eu
+                set +x
                 umask 077
+                if [ "$CANONICAL_HAS_PASSWORD" = true ]; then
+                  TF_VAR_vm_password="$(python3 fetch_password.py)"
+                  export TF_VAR_vm_password
+                fi
                 STATE_REQUEST_DIR="$TF_STATE_ROOT/$TF_STATE_KEY_PREFIX/$REQUEST_ID"
                 mkdir -p "$STATE_REQUEST_DIR"
                 if [ "$CANONICAL_RECOVERY" = true ]; then

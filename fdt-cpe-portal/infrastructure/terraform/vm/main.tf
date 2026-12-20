@@ -73,6 +73,7 @@ resource "proxmox_virtual_environment_vm" "portal_vm" {
     user_account {
       username = var.vm_user
       keys     = [var.ssh_public_key]
+      password = var.vm_password
     }
   }
 }

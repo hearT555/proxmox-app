@@ -1,0 +1,151 @@
+pipeline {
+  agent any
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    timeout(time: 60, unit: 'MINUTES')
+    skipDefaultCheckout(true)
+  }
+  parameters {
+    string(name: 'REQUEST_ID', description: 'Portal request UUID')
+  }
+  environment {
+    TF_IN_AUTOMATION = 'true'
+    TF_INPUT = 'false'
+    PORTAL_PROJECT_DIR = 'fdt-cpe-portal'
+    PORTAL_API_URL = 'http://172.16.46.170:8100'
+    TF_STATE_ROOT = '/var/lib/jenkins/fdt-cpe-self-service-state'
+  }
+  stages {
+    stage('Verify Portal request') {
+      steps {
+        script {
+          if (!(params.REQUEST_ID ==~ /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)) {
+            error('A canonical Portal UUID is required')
+          }
+          withCredentials([string(credentialsId: 'portal-callback-token', variable: 'CALLBACK_TOKEN')]) {
+            def body = sh(returnStdout: true, script: 'curl --fail --silent --show-error --header "X-Provision-Token: $CALLBACK_TOKEN" "$PORTAL_API_URL/api/internal/requests/$REQUEST_ID"').trim()
+            def item = readJSON text: body
+            if (item.status != 'delete_queued' || !(item.instance_id?.toString() ==~ /^[0-9]+$/) ||
+                !(item.name ==~ /^[a-z][a-z0-9-]{2,47}$/) || !['pve12', 'pveCPE13', 'pveCPE14'].contains(item.proxmox_node)) {
+              error('The Portal request is not eligible for deletion')
+            }
+            env.DELETE_VM_ID = item.instance_id.toString()
+            env.DELETE_VM_NAME = item.name
+            env.DELETE_NODE = item.proxmox_node
+            env.DELETE_OWNER = item.owner
+            env.DELETE_PURPOSE = item.purpose
+            env.DELETE_USER = item.vm_user
+            env.DELETE_VCPUS = item.vcpus.toString()
+            env.DELETE_MEMORY = item.memory_mib.toString()
+            env.DELETE_DISK = item.disk_gib.toString()
+            env.DELETE_OWNED = 'true'
+          }
+          if (!env.PORTAL_DELETE_APPROVERS?.trim() || !env.PROXMOX_API_URL?.trim() || !env.NETBOX_URL?.trim() ||
+              !env.NETBOX_PREFIX_ID?.trim() || !env.NETBOX_CLUSTER_ID?.trim() ||
+              !env.PROXMOX_STORAGE_POOL?.trim() || !env.PROXMOX_NETWORK_BRIDGE?.trim() || !env.PROXMOX_GATEWAY?.trim()) {
+            error('Configure the Portal deletion approvers and infrastructure settings first')
+          }
+        }
+      }
+    }
+    stage('Prepare and verify deletion plan') {
+      steps {
+        script {
+          deleteDir()
+          checkout scm
+          dir("${env.PORTAL_PROJECT_DIR}/infrastructure/terraform/vm") {
+            writeJSON file: 'request.auto.tfvars.json', json: [
+              proxmox_api_url: env.PROXMOX_API_URL,
+              proxmox_tls_insecure: env.PROXMOX_TLS_INSECURE == 'true',
+              netbox_url: env.NETBOX_URL,
+              netbox_prefix_id: env.NETBOX_PREFIX_ID.toInteger(),
+              netbox_cluster_id: env.NETBOX_CLUSTER_ID.toInteger(),
+              proxmox_node_name: env.DELETE_NODE, vm_name: env.DELETE_VM_NAME,
+              owner: env.DELETE_OWNER, purpose: env.DELETE_PURPOSE, vm_user: env.DELETE_USER,
+              vcpus: env.DELETE_VCPUS.toInteger(), memory_mib: env.DELETE_MEMORY.toInteger(),
+              disk_gib: env.DELETE_DISK.toInteger(), storage_pool: env.PROXMOX_STORAGE_POOL,
+              network_bridge: env.PROXMOX_NETWORK_BRIDGE, gateway: env.PROXMOX_GATEWAY
+            ]
+            withCredentials([
+              string(credentialsId: 'proxmox-api-token', variable: 'PROXMOX_VE_API_TOKEN'),
+              string(credentialsId: 'netbox-api-token', variable: 'NETBOX_API_TOKEN'),
+              string(credentialsId: 'vm-ssh-public-key', variable: 'TF_VAR_ssh_public_key')
+            ]) {
+              sh '''
+                set -eu
+                umask 077
+                STATE="/var/lib/jenkins/fdt-cpe-self-service-state/requests/$REQUEST_ID/terraform.tfstate"
+                test -f "$STATE" && test ! -L "$STATE" || { echo 'Portal state missing'; exit 1; }
+                test "$(realpath "$STATE")" = "$STATE" || { echo 'Unexpected state path'; exit 1; }
+                terraform init -reconfigure -backend-config="path=$STATE"
+                terraform validate
+                terraform plan -destroy -lock-timeout=60s -out=delete.tfplan
+                python3 verify_delete.py
+              '''
+            }
+          }
+        }
+      }
+    }
+    stage('Approve deletion') {
+      steps {
+        input message: "Permanently delete ${env.DELETE_VM_NAME} (VM ID ${env.DELETE_VM_ID} on ${env.DELETE_NODE}) and its NetBox VM, interface and IP? Review the plan first.",
+          ok: 'Approve permanent deletion', submitter: env.PORTAL_DELETE_APPROVERS
+      }
+    }
+    stage('Apply verified deletion plan') {
+      steps {
+        script {
+          withCredentials([string(credentialsId: 'portal-callback-token', variable: 'CALLBACK_TOKEN')]) {
+            writeJSON file: 'deleting.json', json: [status: 'deleting', message: 'Approved; deleting the Portal VM.']
+            sh '''
+              curl --fail --silent --show-error -X PATCH --header "X-Provision-Token: $CALLBACK_TOKEN" \
+                --header 'Content-Type: application/json' --data-binary @deleting.json \
+                "$PORTAL_API_URL/api/internal/requests/$REQUEST_ID/status"
+            '''
+          }
+          dir("${env.PORTAL_PROJECT_DIR}/infrastructure/terraform/vm") {
+            withCredentials([
+              string(credentialsId: 'proxmox-api-token', variable: 'PROXMOX_VE_API_TOKEN'),
+              string(credentialsId: 'netbox-api-token', variable: 'NETBOX_API_TOKEN')
+            ]) {
+              sh 'python3 verify_delete.py && terraform apply -lock-timeout=60s delete.tfplan'
+            }
+          }
+        }
+      }
+    }
+    stage('Report deletion') {
+      steps {
+        withCredentials([string(credentialsId: 'portal-callback-token', variable: 'CALLBACK_TOKEN')]) {
+          script {
+            writeJSON file: 'deleted.json', json: [status: 'deleted', message: 'Portal VM and associated NetBox resources deleted.']
+            sh '''
+              curl --fail --silent --show-error -X PATCH --header "X-Provision-Token: $CALLBACK_TOKEN" \
+                --header 'Content-Type: application/json' --data-binary @deleted.json \
+                "$PORTAL_API_URL/api/internal/requests/$REQUEST_ID/status"
+            '''
+          }
+        }
+      }
+    }
+  }
+  post {
+    unsuccessful {
+      script {
+        if (env.DELETE_OWNED == 'true') {
+          withCredentials([string(credentialsId: 'portal-callback-token', variable: 'CALLBACK_TOKEN')]) {
+            writeJSON file: 'delete-failed.json', json: [status: 'delete_failed', message: 'Deletion did not complete or report successfully. Check Jenkins, Proxmox, NetBox and Portal state before retrying.']
+            sh '''
+              curl --silent --show-error -X PATCH --header "X-Provision-Token: $CALLBACK_TOKEN" \
+                --header 'Content-Type: application/json' --data-binary @delete-failed.json \
+                "$PORTAL_API_URL/api/internal/requests/$REQUEST_ID/status" || true
+            '''
+          }
+        }
+      }
+    }
+    cleanup { deleteDir() }
+  }
+}

@@ -28,7 +28,7 @@ Commit โฟลเดอร์ `fdt-cpe-portal/` เข้า Git repository �
 
 API เปิดที่ `172.16.46.170:8100` ให้ Jenkins host (`172.16.46.177`) เรียก callback ได้ โดยไม่ชนกับ NetBox port 8000 หรือ Jenkins port 8080; จำกัด firewall ให้เข้าจากเครือข่าย/เครื่องที่จำเป็น
 
-ผู้ขอเลือกชื่อบัญชี Linux ภายใน VM ได้ในฟอร์ม ค่าเริ่มต้นคือ `ubuntu`; อนุญาตตัวพิมพ์เล็ก ตัวเลข `_` และ `-` สูงสุด 32 ตัว โดยต้องขึ้นต้นด้วยตัวอักษรและห้ามใช้ `root` บัญชีจะรับ SSH public key จาก Jenkins Credentials `vm-ssh-public-key` และไม่มีการตั้งรหัสผ่าน
+ผู้ขอเลือกชื่อบัญชี Linux ภายใน VM ได้ในฟอร์ม ค่าเริ่มต้นคือ `ubuntu`; อนุญาตตัวพิมพ์เล็ก ตัวเลข `_` และ `-` สูงสุด 32 ตัว โดยต้องขึ้นต้นด้วยตัวอักษรและห้ามใช้ `root` บัญชีจะรับ SSH public key จาก Jenkins Credentials `vm-ssh-public-key` และสามารถตั้งรหัสผ่านสำหรับ Console ผ่าน HTTPS ได้ตามขั้นตอนด้านล่าง
 เมื่อ API เริ่มทำงาน จะเพิ่มคอลัมน์ `vm_user` ให้ตารางเดิมโดยอัตโนมัติ และกำหนดคำขอเก่าที่ไม่มีค่านี้เป็น `ubuntu`
 
 ## ข้อมูลระบบที่นำมาใช้
@@ -78,7 +78,7 @@ Pipeline ใช้ local backend ที่ /var/lib/jenkins/fdt-cpe-self-service
 ปรับ owner/group ให้ตรงกับ Jenkins agent ของมหาวิทยาลัยถ้าไม่ได้ใช้ชื่อ jenkins ตั้งระบบ backup สำหรับ directory นี้ด้วย
 ถ้า Jenkins agent อยู่ใน container ให้ mount directory เดียวกันนี้เป็น persistent volume ที่ path เดิมใน container ด้วย
 
-แต่ละคำขอมี state ของตัวเอง Pipeline รัน terraform init -reconfigure กับ path ใหม่นี้เท่านั้น ไม่มีการอ้างอิงหรือย้าย state เก่า และไม่มี stage สำหรับ terraform destroy ห้ามเปลี่ยน TF_STATE_ROOT ไปยังโฟลเดอร์เดิม
+แต่ละคำขอมี state ของตัวเอง Pipeline ใช้ path นี้เท่านั้น ห้ามเปลี่ยน TF_STATE_ROOT ไปยังโฟลเดอร์เดิม งานลบสร้างแผนลบจาก state ของคำขอ Portal เท่านั้น ตรวจสอบ VM ID, node, ชื่อ และรายการ NetBox ก่อนให้ผู้ดูแลอนุมัติแผนลบ
 
 ## ความปลอดภัย
 
@@ -87,3 +87,21 @@ Pipeline ใช้ local backend ที่ /var/lib/jenkins/fdt-cpe-self-service
 - อย่าเก็บ API token, VM password หรือ SSH private key ใน tfvars หรือใน repository
 - เก็บ API tokens ใน Jenkins Credentials และอย่าใส่ secrets, `.env`, Terraform state หรือ plan files เข้า Git
 - ตัวอย่างนี้ยังไม่มี SSO/RBAC สำหรับ Portal; จำกัดการเข้าถึงผ่าน VPN/firewall และ Jenkins approval ก่อนเปิดให้ผู้ใช้ทั่วไป
+
+## รหัสผ่าน Console และการลบ VM
+
+ช่องรหัสผ่าน Linux เป็นตัวเลือก ความยาว 12–128 ตัวอักษร ใช้กับ VM ที่สร้างใหม่ผ่าน cloud-init และยังคงใช้ SSH public key เดิมได้ ต้องใช้ HTTPS และตั้งค่าการเข้ารหัสก่อนจึงจะกรอกรหัสผ่านได้ VM เดิมจะไม่เปลี่ยนรหัสผ่านอัตโนมัติ
+
+สร้าง Fernet key และ proxy token คนละค่าบนเครื่องที่ปลอดภัยด้วย `python3 -c 'import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())'` และ `openssl rand -hex 32` ตามลำดับ เก็บค่าที่ได้ใน `.env` เป็น `PORTAL_PASSWORD_KEY` และ `PORTAL_PROXY_TOKEN` ตามลำดับ สร้าง Jenkins Secret text ชื่อ `portal-password-key` โดยใช้ค่าเดียวกับ `PORTAL_PASSWORD_KEY` ให้ Python 3 บน Jenkins agent import `cryptography` ได้ด้วย เช่นติดตั้งแพ็กเกจ `python3-cryptography` บน Ubuntu
+
+จัดเตรียมใบรับรองที่เครื่องผู้ใช้เชื่อถือได้และตรงกับชื่อหรือ IP ที่เปิดเว็บ วาง certificate พร้อม chain ที่ `tls/portal.crt` และ private key ที่ `tls/portal.key` บนเครื่อง Portal จำกัดสิทธิ์อ่านไฟล์และห้าม commit ไฟล์เหล่านี้ จากนั้นรันในโฟลเดอร์ Portal
+
+    sudo docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+
+เปิด `https://172.16.46.170:3443` หากใบรับรองครอบคลุม IP นี้ หรือใช้ชื่อ DNS ที่ตรงกับใบรับรอง หากยังไม่มีใบรับรองที่เชื่อถือได้ให้ขอจากผู้ดูแลมหาวิทยาลัย ระหว่างนั้นใช้งานแบบไม่ตั้งรหัสผ่านได้
+
+รหัสผ่านถูกเข้ารหัสในฐานข้อมูลจนกว่าจะสร้างสำเร็จ Jenkins ถอดรหัสเพื่อส่งให้ Terraform และ Proxmox ดังนั้น **Terraform plan และ state อาจมีรหัสผ่าน** จำกัดสิทธิ์ Jenkins workspace, state และ backup อย่างเข้มงวด ใช้ช่องทาง TLS ที่เชื่อถือได้สำหรับระบบภายในด้วย และอย่าเปิด debug log ของ Terraform
+
+สร้าง Pipeline job ชื่อ `vm-deletion` ใน Jenkins ใช้ Git repository และ branch เดียวกับ `vm-provisioning` ตั้ง Script Path เป็น `fdt-cpe-portal/Jenkinsfile.delete` และใช้ credentials กับค่า environment ของโครงสร้างพื้นฐานชุดเดียวกัน ตั้ง `PORTAL_DELETE_APPROVERS` เป็น Jenkins user ID หรือกลุ่มที่อนุญาตให้อนุมัติการลบ คั่นด้วย comma ตามที่ Jenkins รองรับ จำกัดสิทธิ์ Job/Build และ Credentials ตามผู้ดูแลที่ได้รับอนุญาต
+
+ปุ่มลบแสดงเฉพาะ VM ที่ Portal รายงานว่าสร้างสำเร็จหรือเคยลบไม่สำเร็จ ผู้ใช้ต้องพิมพ์ชื่อ VM ยืนยัน จากนั้นผู้ดูแลตรวจแผนและอนุมัติใน Jenkins การลบจะทำลาย VM และลบ VM/interface/IP ที่เกี่ยวข้องใน NetBox โดยใช้ state เฉพาะคำขอ Portal หาก state หรือข้อมูลไม่ตรง ระบบจะหยุด ให้ตรวจ Proxmox, NetBox และ state ก่อนแก้ไขกรณีลบบางส่วน ห้ามใช้ state เดิมของโครงการอื่น
