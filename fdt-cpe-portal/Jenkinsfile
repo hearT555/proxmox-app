@@ -160,9 +160,9 @@ pipeline {
             ]) {
               sh '''
                 set -eu
+                umask 077
                 STATE_REQUEST_DIR="$TF_STATE_ROOT/$TF_STATE_KEY_PREFIX/$REQUEST_ID"
                 mkdir -p "$STATE_REQUEST_DIR"
-                chmod 700 "$TF_STATE_ROOT" "$TF_STATE_ROOT/$TF_STATE_KEY_PREFIX" "$STATE_REQUEST_DIR"
                 terraform init -reconfigure \
                   -backend-config="path=$STATE_REQUEST_DIR/terraform.tfstate"
                 terraform validate
