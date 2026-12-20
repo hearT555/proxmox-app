@@ -12,7 +12,7 @@ resource "netbox_virtual_machine" "vm" {
   status       = "active"
   vcpus        = var.vcpus
   memory_mb    = var.memory_mib
-  disk_size_mb = var.disk_gib * 1024
+  disk_size_gb = var.disk_gib
   description  = var.purpose
   comments     = format("Requested by %s; managed by the FDT CPE self-service portal.", var.owner)
 }
