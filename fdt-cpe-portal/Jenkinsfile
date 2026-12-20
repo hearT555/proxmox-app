@@ -91,6 +91,7 @@ pipeline {
             }
             env.CANONICAL_PURPOSE = requestData.purpose
             env.CANONICAL_VM_USER = requestData.vm_user.toString()
+            env.CANONICAL_RECOVERY = requestData.is_recovery == true ? 'true' : 'false'
           }
         }
       }
@@ -163,12 +164,33 @@ pipeline {
                 umask 077
                 STATE_REQUEST_DIR="$TF_STATE_ROOT/$TF_STATE_KEY_PREFIX/$REQUEST_ID"
                 mkdir -p "$STATE_REQUEST_DIR"
+                if [ "$CANONICAL_RECOVERY" = true ]; then
+                  test -s "$STATE_REQUEST_DIR/terraform.tfstate" || { echo 'Recovery requires the existing Portal state'; exit 1; }
+                else
+                  test ! -e "$STATE_REQUEST_DIR/terraform.tfstate" || { echo 'State already exists; use recovery'; exit 1; }
+                fi
                 terraform init -reconfigure \
                   -backend-config="path=$STATE_REQUEST_DIR/terraform.tfstate"
                 terraform validate
+                if [ "$CANONICAL_RECOVERY" = true ]; then
+                  python3 verify_recovery.py state
+                fi
                 terraform plan -out=approved.tfplan
-                terraform apply -auto-approve approved.tfplan
+                if [ "$CANONICAL_RECOVERY" = true ]; then
+                  python3 verify_recovery.py plan
+                fi
               '''
+            }
+            if (env.CANONICAL_RECOVERY == 'true') {
+              input message: 'Review the Terraform plan in Console Output. Confirm no VM named ' + params.VM_NAME +
+                ' exists in Proxmox and only the missing VM will be created.', ok: 'Approve recovery apply'
+            }
+            withCredentials([
+              string(credentialsId: 'proxmox-api-token', variable: 'PROXMOX_VE_API_TOKEN'),
+              string(credentialsId: 'netbox-api-token', variable: 'NETBOX_API_TOKEN'),
+              string(credentialsId: 'vm-ssh-public-key', variable: 'TF_VAR_ssh_public_key')
+            ]) {
+              sh 'terraform apply -auto-approve approved.tfplan'
             }
           }
         }

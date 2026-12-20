@@ -93,8 +93,10 @@ function App() {
   async function queueRequest(item) {
     setError("");
     setNotice("");
+    const recovering = item.status === "failed";
+    if (recovering && !window.confirm("ให้ผู้ดูแลตรวจว่าไม่มี VM ชื่อนี้ใน Proxmox และมี State ของคำขอเดิมก่อนดำเนินการกู้คืน ต้องการส่งเข้า Jenkins หรือไม่")) return;
     try {
-      const response = await fetch("/api/requests/" + item.id + "/provision", { method: "POST" });
+      const response = await fetch("/api/requests/" + item.id + (recovering ? "/recover" : "/provision"), { method: "POST" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || "ส่งงานเข้า Jenkins ไม่สำเร็จ");
       setRequests((previous) => previous.map((request) => request.id === result.id ? result : request));
@@ -231,7 +233,7 @@ function RequestRow({ item, onProvision }) {
     <td><span className="owner-email">{item.owner}</span></td>
     <td><span className="date-text">{dateText}</span></td>
     <td><span className={"status-badge " + item.status}><i />{statusLabels[item.status] || item.status}</span>{item.status_message && <span className="status-detail" title={item.status_message}>{item.status_message}</span>}</td>
-    <td className="action-cell">{item.status === "pending" ? <button className="row-action" onClick={() => onProvision(item)}>ส่งเข้า Jenkins <ArrowRight size={14} /></button> : item.status === "ready" ? <span className="ready-detail">{item.private_ip || item.instance_id}</span> : <span className="row-dash">—</span>}</td>
+    <td className="action-cell">{item.status === "pending" || (item.status === "failed" && !item.instance_id) ? <button className="row-action" onClick={() => onProvision(item)}>{item.status === "failed" ? "กู้คำขอ" : "ส่งเข้า Jenkins"} <ArrowRight size={14} /></button> : item.status === "ready" ? <span className="ready-detail">{item.private_ip || item.instance_id}</span> : <span className="row-dash">—</span>}</td>
   </tr>;
 }
 

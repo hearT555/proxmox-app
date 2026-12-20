@@ -11,7 +11,7 @@ import requests
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import DateTime, Integer, String, Text, create_engine, select, text
+from sqlalchemy import Boolean, DateTime, Integer, String, Text, create_engine, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -40,6 +40,7 @@ class VMRequest(Base):
     memory_mib: Mapped[int] = mapped_column(Integer, nullable=False)
     disk_gib: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
+    is_recovery: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     instance_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     private_ip: Mapped[str | None] = mapped_column(String(48), nullable=True)
     status_message: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -71,6 +72,9 @@ async def lifespan(_: FastAPI):
                 "ALTER TABLE vm_requests "
                 "ADD COLUMN IF NOT EXISTS vm_user VARCHAR(32) NOT NULL DEFAULT 'ubuntu'"
             )
+        )
+        connection.execute(
+            text("ALTER TABLE vm_requests ADD COLUMN IF NOT EXISTS is_recovery BOOLEAN NOT NULL DEFAULT false")
         )
     yield
 
@@ -131,6 +135,7 @@ class RequestOut(BaseModel):
     vm_user: str
     disk_gib: int
     status: str
+    is_recovery: bool
     instance_id: str | None
     private_ip: str | None
     proxmox_node: str
@@ -237,6 +242,36 @@ def provision_request(request_id: UUID, db: Session = Depends(get_db)):
         vm.status_message = None
         db.commit()
         raise
+    return vm
+
+
+@app.post("/api/requests/{request_id}/recover", response_model=RequestOut)
+def recover_request(request_id: UUID, db: Session = Depends(get_db)):
+    vm = db.scalar(select(VMRequest).where(VMRequest.id == str(request_id)).with_for_update())
+    if vm is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Request not found")
+    if vm.status != "failed" or vm.instance_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only failed requests without a reported VM can be recovered")
+    vm.status = "queued"
+    vm.is_recovery = True
+    vm.status_message = "Recovery queued; an operator must verify the existing VM and review the plan."
+    db.commit()
+    db.refresh(vm)
+    try:
+        request_to_jenkins(vm)
+    except HTTPException as exc:
+        db.refresh(vm)
+        if vm.status == "queued":
+            if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+                vm.status = "failed"
+                vm.status_message = "Jenkins is not configured."
+            else:
+                vm.status_message = "Queue result unknown. Check Jenkins before retrying."
+            db.commit()
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=vm.status_message or "Check Jenkins for the recovery run.",
+        ) from exc
     return vm
 
 
